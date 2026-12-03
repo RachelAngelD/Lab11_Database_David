@@ -1,0 +1,341 @@
+
+import os
+import uuid
+
+from flask import (
+    Flask, request, redirect, url_for,
+    flash, render_template_string
+)
+
+from flask_sqlalchemy import SQLAlchemy
+from flask_login import (
+    LoginManager, UserMixin, login_user,
+    login_required, logout_user, current_user
+)
+
+from werkzeug.security import generate_password_hash, check_password_hash
+from werkzeug.utils import secure_filename
+
+
+# =========================
+# FLASK CONFIGURATION
+# =========================
+
+app = Flask(__name__)
+
+app.config["SECRET_KEY"] = "my_secret_key"
+
+app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///users.db"
+
+app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+
+app.config["UPLOAD_FOLDER"] = os.path.join(
+    app.root_path, "static", "uploads"
+)
+
+os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
+
+db = SQLAlchemy(app)
+
+login_manager = LoginManager()
+login_manager.init_app(app)
+login_manager.login_view = "login"
+
+
+# =========================
+# USER MODEL
+# =========================
+
+class User(db.Model, UserMixin):
+
+    id = db.Column(db.Integer, primary_key=True)
+
+    username = db.Column(db.String(80), unique=True, nullable=False)
+
+    password = db.Column(db.String(200), nullable=False)
+
+    display_name = db.Column(db.String(100), nullable=True)
+
+    image_filename = db.Column(db.String(255), nullable=True)
+
+
+# =========================
+# LOGIN USER LOADER
+# =========================
+
+@login_manager.user_loader
+def load_user(user_id):
+    return db.session.get(User, int(user_id))
+
+
+# =========================
+# IMAGE VALIDATION
+# =========================
+
+ALLOWED_EXTENSIONS = {"jpg", "jpeg", "png"}
+
+ALLOWED_MIME_TYPES = {"image/jpeg", "image/png"}
+
+
+def allowed_file(filename):
+
+    return (
+        "." in filename
+        and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
+    )
+
+
+# =========================
+# REGISTER
+# =========================
+
+@app.route("/register", methods=["GET", "POST"])
+def register():
+
+    if request.method == "POST":
+
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+
+        if not username or not password:
+            flash("Username and password are required!")
+            return redirect(url_for("register"))
+
+        existing_user = User.query.filter_by(
+            username=username
+        ).first()
+
+        if existing_user:
+            flash("Username already exists!")
+            return redirect(url_for("register"))
+
+        new_user = User(
+            username=username,
+            password=generate_password_hash(password)
+        )
+
+        db.session.add(new_user)
+        db.session.commit()
+
+        flash("Registration successful!")
+
+        return redirect(url_for("login"))
+
+    return render_template_string("""
+    <h2>Register</h2>
+
+    {% for message in get_flashed_messages() %}
+        <p>{{ message }}</p>
+    {% endfor %}
+
+    <form method="POST">
+        <input type="text" name="username" placeholder="Username" required>
+        <br><br>
+        <input type="password" name="password" placeholder="Password" required>
+        <br><br>
+        <button type="submit">Register</button>
+    </form>
+
+    <a href="{{ url_for('login') }}">Login</a>
+    """)
+
+
+# =========================
+# LOGIN
+# =========================
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+
+    if request.method == "POST":
+
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+
+        user = User.query.filter_by(username=username).first()
+
+        if user and check_password_hash(user.password, password):
+
+            login_user(user)
+
+            flash("Login successful!")
+
+            return redirect(url_for("dashboard"))
+
+        flash("Invalid username or password!")
+
+    return render_template_string("""
+    <h2>Login</h2>
+
+    {% for message in get_flashed_messages() %}
+        <p>{{ message }}</p>
+    {% endfor %}
+
+    <form method="POST">
+        <input type="text" name="username" placeholder="Username" required>
+        <br><br>
+        <input type="password" name="password" placeholder="Password" required>
+        <br><br>
+        <button type="submit">Login</button>
+    </form>
+
+    <a href="{{ url_for('register') }}">Register</a>
+    """)
+
+
+# =========================
+# DASHBOARD
+# =========================
+
+@app.route("/dashboard")
+@login_required
+def dashboard():
+
+    user = db.session.get(User, current_user.id)
+
+    return render_template_string("""
+    <h1>Dashboard</h1>
+
+    {% for message in get_flashed_messages() %}
+        <p>{{ message }}</p>
+    {% endfor %}
+
+    <h2>Welcome, {{ user.display_name or user.username }}!</h2>
+
+    {% if user.image_filename %}
+        <img src="{{ url_for('static', filename='uploads/' + user.image_filename) }}"
+             width="150" alt="Profile Picture">
+    {% else %}
+        <p>No profile picture uploaded.</p>
+    {% endif %}
+
+    <br><br>
+
+    <a href="{{ url_for('profile') }}">Edit Profile</a>
+
+    <br><br>
+
+    <a href="{{ url_for('logout') }}">Logout</a>
+    """, user=user)
+
+
+# =========================
+# PROFILE MANAGEMENT
+# =========================
+
+@app.route("/profile", methods=["GET", "POST"])
+@login_required
+def profile():
+
+    user = db.session.get(User, current_user.id)
+
+    if request.method == "POST":
+
+        display_name = request.form.get(
+            "display_name", ""
+        ).strip()
+
+        file = request.files.get("profile_picture")
+
+        if not display_name:
+            flash("Display name is required!")
+            return redirect(url_for("profile"))
+
+        if file and file.filename:
+
+            # CHECK FILE EXTENSION
+            if not allowed_file(file.filename):
+                flash("Only JPG, JPEG, and PNG files are allowed!")
+                return redirect(url_for("profile"))
+
+            # CHECK MIME TYPE
+            if file.mimetype not in ALLOWED_MIME_TYPES:
+                flash("Invalid image MIME type!")
+                return redirect(url_for("profile"))
+
+            # GENERATE SECURE FILENAME
+            original_filename = secure_filename(file.filename)
+
+            filename = str(uuid.uuid4()) + "_" + original_filename
+
+            # SAVE IMAGE
+            filepath = os.path.join(
+                app.config["UPLOAD_FOLDER"],
+                filename
+            )
+
+            file.save(filepath)
+
+            # SAVE IMAGE NAME TO USER PROFILE
+            user.image_filename = filename
+
+        # UPDATE DISPLAY NAME
+        user.display_name = display_name
+
+        # SAVE DATABASE CHANGES
+        db.session.commit()
+
+        flash("Profile updated successfully!")
+
+        return redirect(url_for("dashboard"))
+
+    return render_template_string("""
+    <h2>Profile Management</h2>
+
+    {% for message in get_flashed_messages() %}
+        <p>{{ message }}</p>
+    {% endfor %}
+
+    <form method="POST" enctype="multipart/form-data">
+
+        <label>Display Name:</label>
+        <input type="text" name="display_name"
+               value="{{ user.display_name or '' }}" required>
+
+        <br><br>
+
+        <label>Profile Picture:</label>
+        <input type="file" name="profile_picture"
+               accept=".jpg,.jpeg,.png">
+
+        <br><br>
+
+        <button type="submit">Update Profile</button>
+
+    </form>
+
+    <br>
+
+    <a href="{{ url_for('dashboard') }}">Back to Dashboard</a>
+    """, user=user)
+
+
+# =========================
+# LOGOUT
+# =========================
+
+@app.route("/logout")
+@login_required
+def logout():
+
+    logout_user()
+
+    flash("You have been logged out!")
+
+    return redirect(url_for("login"))
+
+
+# =========================
+# CREATE DATABASE TABLES
+# =========================
+
+with app.app_context():
+    db.create_all()
+
+
+# =========================
+# RUN APP
+# =========================
+
+if __name__ == "__main__":
+    app.run(debug=True)

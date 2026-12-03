@@ -1,0 +1,36 @@
+﻿
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Dashboard</title>
+</head>
+<body>
+
+    <h1>Dashboard</h1>
+
+    {% with messages = get_flashed_messages() %}
+        {% for message in messages %}
+            <p>{{ message }}</p>
+        {% endfor %}
+    {% endwith %}
+
+    <h2>Welcome, {{ user.display_name or user.username }}!</h2>
+
+    {% if user.image_filename %}
+
+        <img src="{{ url_for('static', filename='uploads/' + user.image_filename) }}"
+             alt="Profile Picture"
+             width="150">
+
+    {% endif %}
+
+    <br><br>
+
+    <a href="{{ url_for('profile') }}">Edit Profile</a>
+
+    <br><br>
+
+    <a href="{{ url_for('logout') }}">Logout</a>
+
+</body>
+</html>
